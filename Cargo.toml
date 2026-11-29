@@ -1,0 +1,37 @@
+[package]
+name = "sudoku-vision"
+version = "0.1.0"
+edition = "2024"
+description = "Upload a photo of a sudoku puzzle; the app finds the grid, reads the digits, solves the puzzle and draws the solution back onto the photo"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+# Only the PNG and JPEG codecs are compiled in. Nothing from this crate is used
+# to process images; it decodes and encodes and nothing else.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tower-http = { version = "0.7", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.dev]
+# Image processing is painfully slow in a fully unoptimised build, so `cargo run`
+# and `cargo test` compile this crate with light optimisation. Debug info and
+# the overflow checks stay on.
+opt-level = 1
+
+# The dependencies get full optimisation: there is no reason to step through
+# them in a debugger, and the codecs are many times faster.
+[profile.dev.package."*"]
+opt-level = 3

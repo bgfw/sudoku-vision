@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en" class="bg-zinc-950">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sudoku Vision</title>
+  <link rel="stylesheet" href="/output.css">
+</head>
+<body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
+
+  <header class="border-b border-white/10 bg-zinc-950/80">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+      <div class="flex items-center gap-4">
+        <!-- The wordmark grid: nine cells, three filled. -->
+        <div class="grid grid-cols-3 gap-0.5 rounded-md bg-zinc-800 p-1">
+          <span class="size-2 rounded-sm bg-amber-400"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-amber-400"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-zinc-700"></span>
+          <span class="size-2 rounded-sm bg-amber-400"></span>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-[0.2em] text-zinc-50">SUDOKU&nbsp;VISION</h1>
+          <p class="text-xs text-zinc-500">from photo to solved puzzle</p>
+        </div>
+      </div>
+      <nav class="flex gap-1" role="tablist">
+        <button id="tab-scan" role="tab" aria-selected="false"
+          class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
+          Scan <span class="ml-1 rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] uppercase tracking-wide text-zinc-500">soon</span>
+        </button>
+        <button id="tab-type" role="tab" aria-selected="true"
+          class="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950">
+          Type
+        </button>
+        <button id="tab-about" role="tab" aria-selected="false"
+          class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
+          About
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-6xl px-6 py-10">
+
+    <!-- Scan mode: the photo pipeline (arrives with milestone 2). -->
+    <section id="panel-scan" role="tabpanel" hidden>
+      <div class="rounded-2xl border border-white/10 bg-zinc-900/60 p-10 text-center">
+        <h2 class="text-xl font-semibold text-zinc-100">Photo scanning</h2>
+        <p class="mx-auto mt-3 max-w-xl text-sm leading-6 text-zinc-400">
+          Drop a photo of a sudoku puzzle and the app will find the grid, read the
+          digits, solve the puzzle and draw the solution back onto your photo.
+        </p>
+        <!-- The stage strip: the pipeline stages become navigation. -->
+        <div class="mx-auto mt-8 flex max-w-3xl items-center justify-center gap-2 text-xs font-medium">
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Photo</span>
+          <span class="text-zinc-700">&rsaquo;</span>
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Binary</span>
+          <span class="text-zinc-700">&rsaquo;</span>
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Lines</span>
+          <span class="text-zinc-700">&rsaquo;</span>
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Grid</span>
+          <span class="text-zinc-700">&rsaquo;</span>
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Cells</span>
+          <span class="text-zinc-700">&rsaquo;</span>
+          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Solution</span>
+        </div>
+        <p class="mt-8 text-sm text-zinc-500">
+          The scanning pipeline is under construction. Meanwhile, the
+          <button data-goto="type" class="font-medium text-amber-400 underline underline-offset-4">Type</button>
+          tab already solves puzzles.
+        </p>
+      </div>
+    </section>
+
+    <!-- Type mode: type or paste a puzzle, solve it with the engine. -->
+    <section id="panel-type" role="tabpanel">
+      <div class="grid gap-8 lg:grid-cols-2">
+
+        <div class="rounded-2xl border border-white/10 bg-zinc-900/60 p-8">
+          <h2 class="text-sm font-semibold uppercase tracking-[0.15em] text-zinc-400">Your puzzle</h2>
+          <p class="mt-2 text-sm text-zinc-500">
+            Type the clues. Empty cells stay blank; digits 1&ndash;9 only.
+          </p>
+          <div id="input-grid" class="mx-auto mt-6 w-fit"></div>
+          <div class="mt-8 flex justify-center gap-3">
+            <button id="solve-button" type="button"
+              class="rounded-xl bg-amber-400 px-8 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-300">
+              Solve
+            </button>
+            <button id="example-button" type="button"
+              class="rounded-xl border border-white/10 px-6 py-3 text-sm font-medium text-zinc-300 hover:bg-white/5">
+              Example
+            </button>
+            <button id="clear-button" type="button"
+              class="rounded-xl border border-white/10 px-6 py-3 text-sm font-medium text-zinc-300 hover:bg-white/5">
+              Clear
+            </button>
+          </div>
+        </div>
+
+        <div class="rounded-2xl border border-white/10 bg-zinc-900/60 p-8">
+          <h2 class="text-sm font-semibold uppercase tracking-[0.15em] text-zinc-400">Result</h2>
+          <div id="result-empty" class="mt-6 flex h-full flex-col items-center justify-center py-16 text-center">
+            <p class="text-sm text-zinc-500">
+              Fill in some clues and press <span class="font-medium text-zinc-300">Solve</span>.
+              The solver also checks whether the puzzle has exactly one solution.
+            </p>
+          </div>
+          <div id="result-content" class="mt-6" hidden>
+            <div id="result-badges" class="flex flex-wrap gap-2"></div>
+            <div id="solution-grid" class="mx-auto mt-6 w-fit"></div>
+            <p id="result-error" class="mt-4 text-center text-sm text-red-400" hidden></p>
+            <p id="result-stats" class="mt-4 text-center text-xs text-zinc-500"></p>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- About -->
+    <section id="panel-about" role="tabpanel" hidden>
+      <div class="mx-auto max-w-3xl space-y-6 rounded-2xl border border-white/10 bg-zinc-900/60 p-10 text-sm leading-7 text-zinc-300">
+        <h2 class="text-xl font-semibold text-zinc-50">About this project</h2>
+        <p>
+          Sudoku Vision is a course project for Fundamentals of Image Processing.
+          Upload a photo of a sudoku puzzle and the app finds the grid, reads the
+          digits, solves the puzzle, and draws the solution back onto your photo.
+        </p>
+        <p>
+          Every image-processing algorithm is written from scratch in Rust:
+          adaptive thresholding, connected-component analysis, line voting,
+          perspective correction, and template matching for the digits. The sudoku
+          solver itself is a backtracking search with bit-mask candidate tracking,
+          and it also counts solutions &mdash; which is how the app knows whether
+          the digits it read actually form a proper puzzle.
+        </p>
+        <p class="text-zinc-500">
+          External crates are used only for decoding and encoding images, for seeded
+          random numbers, and for the web server &mdash; never for the algorithms.
+        </p>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "sudoku-vision",
+  "private": true,
+  "description": "Tailwind build for the Sudoku Vision web UI. The compiled output.css is committed, so `cargo run` alone serves the whole app.",
+  "scripts": {
+    "build:css": "tailwindcss -i ./web/input.css -o ./web/output.css --minify",
+    "watch:css": "tailwindcss -i ./web/input.css -o ./web/output.css --watch"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4",
+    "tailwindcss": "^4"
+  }
+}
