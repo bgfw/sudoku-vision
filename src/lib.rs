@@ -10,3 +10,4 @@ pub mod api;
 pub mod image_buf;
 pub mod ops;
 pub mod sudoku;
+pub mod vision;
