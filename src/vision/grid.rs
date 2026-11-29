@@ -6,8 +6,9 @@
 //! extreme points along the four diagonals. Milestone 3 adds the Hough-line
 //! fallback for photos where the component approach fails.
 
-use crate::vision::binarize::InkMask;
-use crate::vision::warp::Quad;
+use crate::image_buf::FloatImage;
+use crate::vision::binarize::{InkMask, binarize};
+use crate::vision::warp::{Quad, dest_to_source, warp_to_square};
 
 /// Four points in TL/TR/BR/BL order — re-exported for the pipeline.
 pub type GridQuad = Quad;
@@ -174,17 +175,441 @@ fn polygon_area(corners: &GridQuad) -> f32 {
     (total / 2.0).abs()
 }
 
+/// Validates a candidate grid by warping the photo and measuring the ink
+/// projections: a correct warp shows exactly ten line bands per axis. The
+/// score is 0..1 (10 bands = 1.0) and doubles as the candidate ranking.
+/// When all ten bands appear on both axes, the returned refinement holds
+/// the corrected corners: the outermost band centres mapped back into the
+/// photo.
+pub fn peak_validation(
+    photo: &FloatImage,
+    corners: &GridQuad,
+    size: u32,
+) -> (f32, Option<GridQuad>) {
+    let warped = warp_to_square(photo, corners, size);
+    let mask = binarize(&warped, 15, 0.12);
+    let row_peaks = line_band_positions(&mask, size as usize, true);
+    let column_peaks = line_band_positions(&mask, size as usize, false);
+
+    // Beyond counting the bands, they must be EVENLY spaced: the correct
+    // warp puts the ten lines at multiples of size/9. A quad shifted by one
+    // cell can also produce ten bands, but unevenly spaced — the regularity
+    // factor (0..1) punishes that, so the score can arbitrate the snap.
+    let regularity = |positions: &[usize]| -> f32 {
+        if positions.len() < 3 {
+            return 0.5;
+        }
+        let ideal = size as f32 / 9.0;
+        let mut deviation = 0.0;
+        for window in positions.windows(2) {
+            let gap = (window[1] - window[0]) as f32;
+            deviation += (gap - ideal).abs();
+        }
+        let mean_deviation = deviation / (positions.len() - 1) as f32;
+        (1.0 - mean_deviation / ideal).clamp(0.0, 1.0)
+    };
+    // The outer border lines must touch the warped square's edges. An inset
+    // interpretation (a snap gone one cell too far, with the true border now
+    // an interior line) is also evenly spaced — but its first band no longer
+    // sits at the edge, which this factor punishes.
+    let edge_touch = |positions: &[usize]| -> f32 {
+        if positions.len() < 2 {
+            return 0.5;
+        }
+        let first_ok = (positions[0] as f32) < size as f32 / 40.0;
+        let last_ok = (positions[positions.len() - 1] as f32) > size as f32 * 39.0 / 40.0;
+        if first_ok && last_ok { 1.0 } else { 0.5 }
+    };
+    let score = (row_peaks.len().min(10) as f32 / 10.0)
+        * (column_peaks.len().min(10) as f32 / 10.0)
+        * regularity(&row_peaks).min(regularity(&column_peaks))
+        * edge_touch(&row_peaks)
+        * edge_touch(&column_peaks);
+    if row_peaks.len() == 10 && column_peaks.len() == 10 {
+        let to_source = dest_to_source(corners, size);
+        // to_source takes (x, y): the column peak is the x coordinate.
+        let refined: GridQuad = [
+            to_source(column_peaks[0] as f64, row_peaks[0] as f64),
+            to_source(column_peaks[9] as f64, row_peaks[0] as f64),
+            to_source(column_peaks[9] as f64, row_peaks[9] as f64),
+            to_source(column_peaks[0] as f64, row_peaks[9] as f64),
+        ]
+        .map(|(x, y)| (x as f32, y as f32));
+        (1.0, Some(refined))
+    } else {
+        (score, None)
+    }
+}
+
+/// The positions of the grid LINES on one axis, by run length.
+///
+/// A row (or column) of the warped mask is a grid line when its longest
+/// consecutive ink run spans at least a quarter of the axis. Texture and
+/// speckle from the photo's dark background produce scattered ink but never
+/// a long run, so they cannot fake a line; a gapped grid line (two segments)
+/// still has runs of about a third of the axis and passes.
+fn line_band_positions(mask: &InkMask, size: usize, horizontal: bool) -> Vec<usize> {
+    let minimum_run = (size / 4) as u32;
+    let is_line: Vec<bool> = (0..size)
+        .map(|index| {
+            let mut longest = 0u32;
+            let mut current = 0u32;
+            for step in 0..size {
+                let ink = if horizontal {
+                    mask[index * size + step] == 1
+                } else {
+                    mask[step * size + index] == 1
+                };
+                if ink {
+                    current += 1;
+                    longest = longest.max(current);
+                } else {
+                    current = 0;
+                }
+            }
+            longest >= minimum_run
+        })
+        .collect();
+
+    // Contiguous line rows/columns form one band; report its centre.
+    let mut positions = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, &line) in is_line.iter().enumerate() {
+        if line && start.is_none() {
+            start = Some(index);
+        }
+        if !line && let Some(first) = start.take() {
+            positions.push((first + index) / 2);
+        }
+    }
+    if let Some(first) = start {
+        positions.push((first + size) / 2);
+    }
+    positions
+}
+
+/// The Hough-style fallback: finds the puzzle grid even when it is not one
+/// connected component (a broken outer border).
+///
+/// Two passes, the standard robust way:
+///
+/// 1. Every pixel on a strong Sobel edge votes for its gradient direction
+///    `phi` (36 bins over [0, 2*pi)) and position `rho = x*cos(phi) +
+///    y*sin(phi)`. Edge normals of one line point in two opposite
+///    directions, which normalisation folds together. The dominant `phi` of
+///    the near-vertical and the near-horizontal family gives the grid's
+///    own tilt per family.
+/// 2. Re-vote: with each family's dominant angle fixed, every family pixel
+///    contributes to a one-dimensional `rho` histogram — long lines now
+///    produce sharp peaks instead of the smear a coarse angle bin causes.
+///    The peaks are clustered into line positions, missing outer border
+///    lines are extrapolated, and the four border intersections are the
+///    quad.
+pub fn hough_quad(mask: &InkMask, width: usize, height: usize) -> Option<GridQuad> {
+    // Collect the strong edges once: (x, y, phi, magnitude) with phi in
+    // [0, 2*pi) and rho normalised to positive (phi shifted by pi when rho
+    // would be negative — the same line, one consistent normal).
+    let mut edges: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            if mask[y * width + x] == 0 {
+                continue;
+            }
+            // Sobel on the mask: the edges of the ink.
+            let gx = -(mask[(y - 1) * width + x - 1] as i32) + mask[(y - 1) * width + x + 1] as i32
+                - 2 * mask[y * width + x - 1] as i32
+                + 2 * mask[y * width + x + 1] as i32
+                - mask[(y + 1) * width + x - 1] as i32
+                + mask[(y + 1) * width + x + 1] as i32;
+            let gy = -(mask[(y - 1) * width + x - 1] as i32)
+                - 2 * mask[(y - 1) * width + x] as i32
+                - mask[(y - 1) * width + x + 1] as i32
+                + mask[(y + 1) * width + x - 1] as i32
+                + 2 * mask[(y + 1) * width + x] as i32
+                + mask[(y + 1) * width + x + 1] as i32;
+            let magnitude = ((gx * gx + gy * gy) as f64).sqrt();
+            if magnitude < 2.0 {
+                continue;
+            }
+            // Fold the normal so that rho = x*cos(phi) + y*sin(phi) is
+            // positive: the same line, one consistent half-plane. Only phi
+            // goes into the coarse histogram.
+            let phi = (gy as f64).atan2(gx as f64); // (-pi, pi]
+            let phi = if (x as f64) * phi.cos() + (y as f64) * phi.sin() < 0.0 {
+                phi + std::f64::consts::PI
+            } else {
+                phi
+            };
+            edges.push((
+                x as f64,
+                y as f64,
+                phi.rem_euclid(2.0 * std::f64::consts::PI),
+                magnitude,
+            ));
+        }
+    }
+    if edges.is_empty() {
+        return None;
+    }
+
+    // Pass 1: coarse vote to find each family's dominant angle.
+    const PHI_BINS: usize = 72; // 5-degree bins over [0, 2*pi)
+    let mut coarse = vec![0u64; PHI_BINS];
+    for &(_, _, phi, magnitude) in &edges {
+        let bin = (phi / (2.0 * std::f64::consts::PI) * PHI_BINS as f64) as usize % PHI_BINS;
+        coarse[bin] += magnitude as u64;
+    }
+    // Family sense: near-vertical edges have phi near 0 or pi; near-
+    // horizontal near pi/2.
+    let vertical_votes: u64 = coarse
+        .iter()
+        .enumerate()
+        .filter(|(bin, _)| *bin < PHI_BINS / 4 || *bin >= 3 * PHI_BINS / 4)
+        .map(|(_, &v)| v)
+        .sum();
+    let horizontal_votes: u64 = coarse
+        .iter()
+        .enumerate()
+        .filter(|(bin, _)| *bin >= PHI_BINS / 4 && *bin < 3 * PHI_BINS / 4)
+        .map(|(_, &v)| v)
+        .sum();
+    if vertical_votes == 0 || horizontal_votes == 0 {
+        return None;
+    }
+    let dominant_family_phi = |family: fn(usize) -> bool| -> f64 {
+        let mut best = (0usize, 0u64);
+        for (bin, &votes) in coarse.iter().enumerate() {
+            if family(bin) && votes > best.1 {
+                best = (bin, votes);
+            }
+        }
+        (best.0 as f64 + 0.5) / PHI_BINS as f64 * 2.0 * std::f64::consts::PI
+    };
+    // For vertical lines the normals point left or right; pick the dominant
+    // side's angle and fold the opposite side onto it (phi + pi), so one
+    // angle serves the whole family.
+    let phi_vertical_raw =
+        dominant_family_phi(|bin| !(PHI_BINS / 4..3 * PHI_BINS / 4).contains(&bin));
+    let phi_horizontal = dominant_family_phi(|bin| (PHI_BINS / 4..3 * PHI_BINS / 4).contains(&bin));
+    // Fold the vertical family to the [0, pi) half that holds the dominant
+    // angle: if the dominant angle is past pi/2, the opposite edges (phi - pi)
+    // are the majority when their votes are larger — simpler: try both folds
+    // and keep the one with more votes.
+    let family_rho_histogram = |phi_fixed: f64| -> Vec<u64> {
+        let rho_bins = (diagonal_length(width, height) as usize) + 1;
+        let mut histogram = vec![0u64; rho_bins];
+        for &(x, y, phi, magnitude) in &edges {
+            // Only edges whose normal matches this angle's family sense.
+            let delta = (phi - phi_fixed).rem_euclid(2.0 * std::f64::consts::PI);
+            let opposite =
+                (phi - phi_fixed + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI);
+            let is_family = delta.min(opposite) < std::f64::consts::FRAC_PI_6;
+            if !is_family {
+                continue;
+            }
+            // Edges on the opposite normal vote the same line position with
+            // the family's fixed angle (the mod-pi equivalence).
+            let use_opposite = opposite < delta;
+            let rho = if use_opposite {
+                -((x) * phi_fixed.cos() + (y) * phi_fixed.sin())
+            } else {
+                (x) * phi_fixed.cos() + (y) * phi_fixed.sin()
+            };
+            if rho >= 0.0 {
+                let bin = (rho as usize).min(rho_bins - 1);
+                histogram[bin] += magnitude as u64;
+            }
+        }
+        histogram
+    };
+
+    let vertical_normal = if phi_vertical_raw >= std::f64::consts::FRAC_PI_2 {
+        phi_vertical_raw - std::f64::consts::PI
+    } else {
+        phi_vertical_raw
+    };
+    // Fold so the angle is in (-pi/2, pi/2]: rho = x cos + y sin is then
+    // positive for x > 0 lines.
+    let phi_vertical = phi_vertical_raw.rem_euclid(std::f64::consts::PI);
+    let phi_vertical = if phi_vertical >= std::f64::consts::FRAC_PI_2 {
+        phi_vertical - std::f64::consts::PI
+    } else {
+        phi_vertical
+    };
+    let _ = vertical_normal;
+
+    let vertical_rho = family_rho_histogram(phi_vertical);
+    let horizontal_rho = family_rho_histogram(phi_horizontal + std::f64::consts::FRAC_PI_2);
+
+    let vertical_lines = rho_line_positions(&vertical_rho);
+    let horizontal_lines = rho_line_positions(&horizontal_rho);
+    if vertical_lines.len() < 2 || horizontal_lines.len() < 2 {
+        return None;
+    }
+
+    // Extend each family outward over missing border lines, then intersect.
+    // No extrapolation here: the snap stage below tries shifting each border
+    // outward by one cell and lets the projection score arbitrate.
+    let left = vertical_lines.iter().cloned().fold(f64::MAX, f64::min);
+    let right = vertical_lines.iter().cloned().fold(f64::MIN, f64::max);
+    let top = horizontal_lines.iter().cloned().fold(f64::MAX, f64::min);
+    let bottom = horizontal_lines.iter().cloned().fold(f64::MIN, f64::max);
+
+    let intersection = |(rho_a, phi_a): (f64, f64), (rho_b, phi_b): (f64, f64)| -> (f64, f64) {
+        let determinant = phi_a.cos() * phi_b.sin() - phi_b.cos() * phi_a.sin();
+        if determinant.abs() < 1e-9 {
+            return (0.0, 0.0);
+        }
+        let x = (rho_a * phi_b.sin() - rho_b * phi_a.sin()) / determinant;
+        let y = (rho_b * phi_a.cos() - rho_a * phi_b.cos()) / determinant;
+        (x, y)
+    };
+
+    let top_left = intersection(
+        (top, phi_horizontal + std::f64::consts::FRAC_PI_2),
+        (left, phi_vertical),
+    );
+    let top_right = intersection(
+        (top, phi_horizontal + std::f64::consts::FRAC_PI_2),
+        (right, phi_vertical),
+    );
+    let bottom_right = intersection(
+        (bottom, phi_horizontal + std::f64::consts::FRAC_PI_2),
+        (right, phi_vertical),
+    );
+    let bottom_left = intersection(
+        (bottom, phi_horizontal + std::f64::consts::FRAC_PI_2),
+        (left, phi_vertical),
+    );
+    Some([
+        (top_left.0 as f32, top_left.1 as f32),
+        (top_right.0 as f32, top_right.1 as f32),
+        (bottom_right.0 as f32, bottom_right.1 as f32),
+        (bottom_left.0 as f32, bottom_left.1 as f32),
+    ])
+}
+
+/// The diagonal length of an image, for rho histogram sizing.
+fn diagonal_length(width: usize, height: usize) -> f64 {
+    ((width * width + height * height) as f64).sqrt()
+}
+
+/// Peaks of a one-dimensional rho histogram, clustered into line positions:
+/// contiguous (or near-contiguous) bins above 25% of the maximum, averaged.
+fn rho_line_positions(histogram: &[u64]) -> Vec<f64> {
+    let max = histogram.iter().max().copied().unwrap_or(0) as f64;
+    if max <= 0.0 {
+        return Vec::new();
+    }
+    let floor = max * 0.25;
+    let mut positions = Vec::new();
+    let mut cluster: Vec<usize> = Vec::new();
+    for (bin, &votes) in histogram.iter().enumerate() {
+        if (votes as f64) >= floor {
+            cluster.push(bin);
+        } else if !cluster.is_empty() {
+            let centre = cluster.iter().map(|&b| b as f64).sum::<f64>() / cluster.len() as f64;
+            positions.push(centre);
+            cluster.clear();
+        }
+    }
+    if !cluster.is_empty() {
+        let centre = cluster.iter().map(|&b| b as f64).sum::<f64>() / cluster.len() as f64;
+        positions.push(centre);
+    }
+    positions
+}
+
+/// The full detector the pipeline uses: binarize the photo, try the
+/// component quad and the Hough quad, refine the winner through the
+/// projection peaks, and return the best-scoring candidate.
+pub fn detect_grid(photo: &FloatImage) -> Option<GridCandidate> {
+    let width = photo.width() as usize;
+    let height = photo.height() as usize;
+    let mask = binarize(photo, 15, 0.12);
+
+    let mut candidates: Vec<GridQuad> = Vec::new();
+    if let Some(quad) = find_grid(&mask, width, height) {
+        candidates.push(quad.corners);
+    }
+    if let Some(quad) = hough_quad(&mask, width, height) {
+        candidates.push(quad);
+    }
+
+    let mut best: Option<GridCandidate> = None;
+    for corners in &candidates {
+        let (score, refined) = peak_validation(photo, corners, 450);
+        let quad = refined.unwrap_or(*corners);
+        // The snap stage: a broken outer border can leave one border line
+        // undetected, so the quad sits one cell inside the puzzle. Try
+        // shifting each border outward by one cell and keep the shifts that
+        // improve the projection score.
+        let (snapped_score, snapped) = snap_grid(photo, &quad, score, 450);
+        let candidate = GridCandidate {
+            corners: snapped,
+            score: snapped_score.max(score),
+        };
+        if best
+            .as_ref()
+            .is_none_or(|current| candidate.score > current.score)
+        {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+/// Greedy border snapping: shifting one border outward by one cell and
+/// re-scoring. Two rounds cover two missing borders; a perfect quad is left
+/// alone because no shift improves the score.
+fn snap_grid(photo: &FloatImage, start: &GridQuad, start_score: f32, size: u32) -> (f32, GridQuad) {
+    let mut score = start_score;
+    let mut quad = *start;
+    for _round in 0..2 {
+        let mut improved = false;
+        for side in 0..4usize {
+            let shifted = shift_side_outward(&quad, side);
+            let (candidate_score, refined) = peak_validation(photo, &shifted, size);
+            if candidate_score > score + 1e-3 {
+                score = candidate_score;
+                quad = refined.unwrap_or(shifted);
+                improved = true;
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    (score, quad)
+}
+
+/// Moves one side of the quad outward by one cell: the side's two corners
+/// slide along the direction that points away from the opposite side, by one
+/// ninth of the side's length (one cell in the warped grid).
+fn shift_side_outward(quad: &GridQuad, side: usize) -> GridQuad {
+    // Each of the side's two corners extends along its OWN border direction
+    // by one ninth of that border's length — exactly how the quad grows if
+    // the grid had one more row (or column) beyond this side. This stays
+    // correct even when the quad is irregular from an earlier snap.
+    let first = side;
+    let second = (side + 1) % 4;
+    let opposite_first = (side + 3) % 4;
+    let opposite_second = (side + 2) % 4;
+    let mut out = *quad;
+    out[first] = (
+        quad[first].0 + (quad[first].0 - quad[opposite_first].0) / 9.0,
+        quad[first].1 + (quad[first].1 - quad[opposite_first].1) / 9.0,
+    );
+    out[second] = (
+        quad[second].0 + (quad[second].0 - quad[opposite_second].0) / 9.0,
+        quad[second].1 + (quad[second].1 - quad[opposite_second].1) / 9.0,
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn mask_from(image: &crate::image_buf::FloatImage) -> InkMask {
-        image
-            .plane(0)
-            .iter()
-            .map(|&value| if value < 128.0 { 1 } else { 0 })
-            .collect()
-    }
 
     /// An 80x80 mask with a filled rectangle from (10, 12) to (69, 67) —
     /// the stand-in for a frontal puzzle grid.

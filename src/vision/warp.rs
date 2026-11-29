@@ -86,6 +86,20 @@ fn apply(matrix: &Matrix3x3, x: f64, y: f64) -> (f64, f64) {
     )
 }
 
+/// The destination -> source position map for a quad warped into a
+/// `size x size` view. Corner refinement uses it to map detected line
+/// positions in the warped image back into the photo.
+pub fn dest_to_source(corners: &Quad, size: u32) -> impl Fn(f64, f64) -> (f64, f64) + '_ {
+    let destination: Quad = [
+        (0.0, 0.0),
+        ((size - 1) as f32, 0.0),
+        ((size - 1) as f32, (size - 1) as f32),
+        (0.0, (size - 1) as f32),
+    ];
+    let matrix = homography_from_quad(&destination, corners);
+    move |x: f64, y: f64| apply(&matrix, x, y)
+}
+
 /// Warps the quad in `source` (its four corners, TL/TR/BR/BL order) into a
 /// `size x size` top-down view. Pixels are sampled with nearest-neighbour —
 /// the downstream stages threshold their own inputs, so smoothing gains
@@ -102,6 +116,12 @@ pub fn warp_to_square(source: &FloatImage, corners: &Quad, size: u32) -> FloatIm
     let matrix = homography_from_quad(&destination, corners);
 
     let mut out = FloatImage::new(size, size, source.channel_count());
+    // Pixels outside the photo are paper, not ink: a white background keeps
+    // the binarized warp free of phantom ink bands at the edges (and lets
+    // the projection score punish quads that hang off the photo).
+    for channel in 0..out.channel_count() {
+        out.plane_mut(channel).fill(255.0);
+    }
     for y in 0..size {
         for x in 0..size {
             let (sx, sy) = apply(&matrix, x as f64, y as f64);

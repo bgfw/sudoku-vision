@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
-base64 = "0.22"
 # Only the PNG and JPEG codecs are compiled in. Nothing from this crate is used
 # to process images; it decodes and encodes and nothing else.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

@@ -99,6 +99,7 @@ impl Board {
     /// The first placement that shares a row, column or box with an equal
     /// value, if any. Used to produce a precise error and by tests.
     pub fn first_conflict(&self) -> Option<(usize, usize)> {
+        #[allow(clippy::needless_range_loop)]
         for index in 0..CELLS {
             let value = self.cells[index];
             if value == 0 {
@@ -236,8 +237,8 @@ impl Solver {
             boxes: [0; 9],
             empties: Vec::new(),
         };
-        for index in 0..CELLS {
-            let value = cells[index] as usize;
+        for (index, &cell) in cells.iter().enumerate() {
+            let value = cell as usize;
             if value == 0 {
                 solver.empties.push(index);
                 continue;
@@ -623,7 +624,7 @@ mod tests {
                 let mut seen = [false; 10];
                 for column in 0..9 {
                     let value = solution.get(row, column) as usize;
-                    assert!(value >= 1 && value <= 9);
+                    assert!((1..=9).contains(&value));
                     assert!(!seen[value], "row {row} repeats {value}");
                     seen[value] = true;
                 }
