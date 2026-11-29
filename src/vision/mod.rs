@@ -3,6 +3,7 @@
 
 pub mod binarize;
 pub mod cells;
+pub mod digits;
 pub mod grid;
 pub mod render;
 pub mod warp;

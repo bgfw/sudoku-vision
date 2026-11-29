@@ -96,11 +96,41 @@ fn crop_cell(gray: &[f32], size: usize, x0: usize, y0: usize, cell_size: usize) 
             values.push(gray[source_y * size + source_x]);
         }
     }
-    let threshold = if values.is_empty() {
-        128.0
-    } else {
-        otsu_threshold(&values)
-    };
+    // Otsu + contrast check: a cell with no digit is pure background with
+    // noise, and Otsu splits that noise in half, fabricating an "ink" blob.
+    // Real ink and paper differ by ~200 levels; split-class means closer
+    // together than MIN_CONTRAST mean there is no ink at all.
+    const MIN_CONTRAST: f32 = 40.0;
+    let mut threshold = 128.0f32;
+    let mut has_ink = !values.is_empty();
+    if !values.is_empty() {
+        threshold = otsu_threshold(&values);
+        let bin = threshold.round().clamp(0.0, 255.0) as usize;
+        let below: Vec<f32> = values
+            .iter()
+            .filter(|&&v| (v.round() as usize) <= bin)
+            .copied()
+            .collect();
+        let above: Vec<f32> = values
+            .iter()
+            .filter(|&&v| (v.round() as usize) > bin)
+            .copied()
+            .collect();
+        if below.is_empty() || above.is_empty() {
+            has_ink = false; // single-class crop: pure background
+        } else {
+            let mean_below = below.iter().sum::<f32>() / below.len() as f32;
+            let mean_above = above.iter().sum::<f32>() / above.len() as f32;
+            if mean_above - mean_below < MIN_CONTRAST {
+                has_ink = false; // the "ink" is just noise on background
+            }
+        }
+    }
+    if !has_ink {
+        // No digit in this cell: an empty mask, which cell_contents reports
+        // as None after the component and fill checks.
+        return vec![0u8; cell_size * cell_size];
+    }
     for y in inset..cell_size.saturating_sub(inset) {
         for x in inset..cell_size.saturating_sub(inset) {
             let source_x = (x0 + x).min(size - 1);
@@ -208,6 +238,12 @@ fn cell_contents(crop: &InkMask, cell_size: usize) -> Option<CellContents> {
                     queue.push(neighbour);
                 }
             }
+        }
+        #[allow(clippy::needless_range_loop)]
+        for &index in &pixels {
+            let px = index % cell_size;
+            let py = index / cell_size;
+            eprintln!("component {next_label} pixel ({px},{py}) border={touches_border}");
         }
         if !touches_border {
             kept.push((next_label, pixels));

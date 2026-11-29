@@ -166,6 +166,18 @@ impl FloatImage {
         }
     }
 
+    /// Builds a 1-channel float image from a gray vector.
+    pub fn from_gray(values: Vec<f32>, width: u32, height: u32) -> Self {
+        assert_eq!(
+            values.len(),
+            (width * height) as usize,
+            "gray size mismatch"
+        );
+        let mut image = Self::new(width, height, 1);
+        image.plane_mut(0).copy_from_slice(&values);
+        image
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }

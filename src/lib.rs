@@ -9,5 +9,6 @@
 pub mod api;
 pub mod image_buf;
 pub mod ops;
+pub mod pipeline;
 pub mod sudoku;
 pub mod vision;

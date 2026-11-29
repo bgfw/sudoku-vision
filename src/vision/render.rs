@@ -81,6 +81,9 @@ pub struct RenderOptions {
     pub noise_sigma: f32,
     /// Seed for the reproducible random generator.
     pub seed: u64,
+    /// Digits to draw into the grid: (row 0-8, column 0-8, digit 1-9), drawn
+    /// as the project's stroke-based glyphs for the recognition stage.
+    pub digits: Vec<(usize, usize, u8)>,
 }
 
 impl Default for RenderOptions {
@@ -92,6 +95,7 @@ impl Default for RenderOptions {
             broken_outer: 0.0,
             noise_sigma: 0.0,
             seed: 1,
+            digits: Vec::new(),
         }
     }
 }
@@ -128,6 +132,11 @@ impl RenderOptions {
 
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = seed;
+        self
+    }
+
+    pub fn digits(mut self, digits: Vec<(usize, usize, u8)>) -> Self {
+        self.digits = digits;
         self
     }
 }
@@ -239,6 +248,37 @@ pub fn render_puzzle(width: u32, height: u32, options: &RenderOptions) -> Render
             let value =
                 (image.plane(0)[index] + options.noise_sigma * standard_normal()).clamp(0.0, 255.0);
             image.plane_mut(0)[index] = value;
+        }
+    }
+
+    // Digits: drawn via the stroke-based glyph renderer, dark ink, centred
+    // in each cell. Glyphs come from vision::digits::render_digit.
+    if !options.digits.is_empty() {
+        let grid_left = corners[0].0;
+        let grid_top = corners[0].1;
+        let cell_width = ((corners[1].0 - corners[0].0) + (corners[2].0 - corners[3].0)) / 18.0;
+        let cell_height = ((corners[3].1 - corners[0].1) + (corners[2].1 - corners[1].1)) / 18.0;
+        for &(row, column, digit) in &options.digits {
+            let glyph = crate::vision::digits::render_digit(digit, 40, 3);
+            // Centre the glyph in the cell: start at the centre minus 35%
+            // of the cell (the glyph is scaled to 70% of the cell), so it
+            // stays fully inside the cell and never spills into a neighbour.
+            let centre_x = grid_left + cell_width * (column as f32 + 0.5);
+            let centre_y = grid_top + cell_height * (row as f32 + 0.5);
+            let base_x = centre_x - cell_width * 0.35;
+            let base_y = centre_y - cell_height * 0.35;
+            #[allow(clippy::needless_range_loop)]
+            for glyph_index in 0..(40 * 40) {
+                if glyph[glyph_index] == 1 {
+                    let glyph_x = glyph_index % 40;
+                    let glyph_y = glyph_index / 40;
+                    let target_x = (base_x + glyph_x as f32 * cell_width * 0.7 / 40.0) as u32;
+                    let target_y = (base_y + glyph_y as f32 * cell_height * 0.7 / 40.0) as u32;
+                    if target_x < width && target_y < height {
+                        image.set(target_x, target_y, 0, 25.0);
+                    }
+                }
+            }
         }
     }
 
