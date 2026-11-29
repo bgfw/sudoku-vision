@@ -86,7 +86,7 @@
           <p class="mt-2 text-sm text-zinc-500">
             Type the clues. Empty cells stay blank; digits 1&ndash;9 only.
           </p>
-          <div id="input-grid" class="mx-auto mt-6 w-fit"></div>
+          <div id="input-grid" class="mx-auto mt-6 grid w-fit grid-cols-9"></div>
           <div class="mt-8 flex justify-center gap-3">
             <button id="solve-button" type="button"
               class="rounded-xl bg-amber-400 px-8 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-300">
@@ -113,7 +113,7 @@
           </div>
           <div id="result-content" class="mt-6" hidden>
             <div id="result-badges" class="flex flex-wrap gap-2"></div>
-            <div id="solution-grid" class="mx-auto mt-6 w-fit"></div>
+            <div id="solution-grid" class="mx-auto mt-6 grid w-fit grid-cols-9"></div>
             <p id="result-error" class="mt-4 text-center text-sm text-red-400" hidden></p>
             <p id="result-stats" class="mt-4 text-center text-xs text-zinc-500"></p>
           </div>
