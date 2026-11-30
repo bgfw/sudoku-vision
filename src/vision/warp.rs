@@ -86,6 +86,57 @@ fn apply(matrix: &Matrix3x3, x: f64, y: f64) -> (f64, f64) {
     )
 }
 
+/// Draws a line between two photo points with the given thickness and
+/// colour (RGB for 3-channel images; the first channel only for grayscale).
+pub fn draw_line_quad(
+    image: &mut FloatImage,
+    start: (f32, f32),
+    end: (f32, f32),
+    thickness: f32,
+    colour: (f32, f32, f32),
+) {
+    let (x0, y0) = (start.0.round() as i64, start.1.round() as i64);
+    let (x1, y1) = (end.0.round() as i64, end.1.round() as i64);
+    let brush = (thickness / 2.0).round() as i64;
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let step_x = if x0 < x1 { 1 } else { -1 };
+    let step_y = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx - dy;
+    let mut x = x0;
+    let mut y = y0;
+    loop {
+        for brush_y in -brush..=brush {
+            for brush_x in -brush..=brush {
+                let px = x + brush_x;
+                let py = y + brush_y;
+                if px >= 0 && py >= 0 && px < image.width() as i64 && py < image.height() as i64 {
+                    let index = (py as u32 * image.width() + px as u32) as usize;
+                    if image.channel_count() == 3 {
+                        image.plane_mut(0)[index] = colour.0;
+                        image.plane_mut(1)[index] = colour.1;
+                        image.plane_mut(2)[index] = colour.2;
+                    } else {
+                        image.plane_mut(0)[index] = colour.0;
+                    }
+                }
+            }
+        }
+        if x == x1 && y == y1 {
+            break;
+        }
+        let doubled = 2 * error;
+        if doubled > -dy {
+            error -= dy;
+            x += step_x;
+        }
+        if doubled < dx {
+            error += dx;
+            y += step_y;
+        }
+    }
+}
+
 /// The destination -> source position map for a quad warped into a
 /// `size x size` view. Corner refinement uses it to map detected line
 /// positions in the warped image back into the photo.

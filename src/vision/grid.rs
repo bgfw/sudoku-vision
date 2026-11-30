@@ -10,6 +10,13 @@ use crate::image_buf::FloatImage;
 use crate::vision::binarize::{InkMask, binarize};
 use crate::vision::warp::{Quad, dest_to_source, warp_to_square};
 
+/// Neighbourhood side of the adaptive threshold, in pixels.
+pub const BINARIZE_WINDOW: usize = 15;
+/// Relative darkness (below the local mean) that counts as ink.
+pub const BINARIZE_TOLERANCE: f32 = 0.12;
+/// The side of the square every detected grid is warped to (9 cells of 50 px).
+pub const WARPED_SIZE: u32 = 450;
+
 /// Four points in TL/TR/BR/BL order — re-exported for the pipeline.
 pub type GridQuad = Quad;
 
@@ -187,7 +194,7 @@ pub fn peak_validation(
     size: u32,
 ) -> (f32, Option<GridQuad>) {
     let warped = warp_to_square(photo, corners, size);
-    let mask = binarize(&warped, 15, 0.12);
+    let mask = binarize(&warped, BINARIZE_WINDOW, BINARIZE_TOLERANCE);
     let row_peaks = line_band_positions(&mask, size as usize, true);
     let column_peaks = line_band_positions(&mask, size as usize, false);
 
@@ -248,7 +255,7 @@ pub fn peak_validation(
 /// speckle from the photo's dark background produce scattered ink but never
 /// a long run, so they cannot fake a line; a gapped grid line (two segments)
 /// still has runs of about a third of the axis and passes.
-fn line_band_positions(mask: &InkMask, size: usize, horizontal: bool) -> Vec<usize> {
+pub fn line_band_positions(mask: &InkMask, size: usize, horizontal: bool) -> Vec<usize> {
     let minimum_run = (size / 4) as u32;
     let is_line: Vec<bool> = (0..size)
         .map(|index| {
@@ -524,9 +531,15 @@ fn rho_line_positions(histogram: &[u64]) -> Vec<f64> {
 /// component quad and the Hough quad, refine the winner through the
 /// projection peaks, and return the best-scoring candidate.
 pub fn detect_grid(photo: &FloatImage) -> Option<GridCandidate> {
+    let mask = binarize(photo, BINARIZE_WINDOW, BINARIZE_TOLERANCE);
+    detect_grid_in(photo, &mask)
+}
+
+/// The detector proper, on an ink mask the caller already binarized (with
+/// [`BINARIZE_WINDOW`] and [`BINARIZE_TOLERANCE`], as [`detect_grid`] does).
+pub fn detect_grid_in(photo: &FloatImage, mask: &InkMask) -> Option<GridCandidate> {
     let width = photo.width() as usize;
     let height = photo.height() as usize;
-    let mask = binarize(photo, 15, 0.12);
 
     let mut candidates: Vec<GridQuad> = Vec::new();
     if let Some(quad) = find_grid(&mask, width, height) {
@@ -538,13 +551,13 @@ pub fn detect_grid(photo: &FloatImage) -> Option<GridCandidate> {
 
     let mut best: Option<GridCandidate> = None;
     for corners in &candidates {
-        let (score, refined) = peak_validation(photo, corners, 450);
+        let (score, refined) = peak_validation(photo, corners, WARPED_SIZE);
         let quad = refined.unwrap_or(*corners);
         // The snap stage: a broken outer border can leave one border line
         // undetected, so the quad sits one cell inside the puzzle. Try
         // shifting each border outward by one cell and keep the shifts that
         // improve the projection score.
-        let (snapped_score, snapped) = snap_grid(photo, &quad, score, 450);
+        let (snapped_score, snapped) = snap_grid(photo, &quad, score, WARPED_SIZE);
         let candidate = GridCandidate {
             corners: snapped,
             score: snapped_score.max(score),

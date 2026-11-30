@@ -5,15 +5,20 @@ use std::time::Instant;
 use axum::{
     Router,
     extract::DefaultBodyLimit,
+    extract::multipart::{Multipart, MultipartRejection},
     extract::rejection::JsonRejection,
     http::{StatusCode, header},
     response::{Html, IntoResponse, Json, Response},
     routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use tower_http::trace::TraceLayer;
 
+use crate::image_buf::{self, FloatImage};
+use crate::pipeline;
 use crate::sudoku::engine::{Board, EngineError};
+use axum::extract::multipart::MultipartError;
 
 /// The whole request may be a little larger than a puzzle photo, to leave
 /// room for the multipart envelope around it. Photos are up to 10 MB.
@@ -27,6 +32,7 @@ pub fn router() -> Router {
         .route("/app.js", get(script))
         .route("/api/health", get(health))
         .route("/api/solve-text", post(solve_text))
+        .route("/api/solve", post(solve))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
 }
@@ -147,6 +153,135 @@ async fn solve_text(
     }
 }
 
+/// Answer of `POST /api/solve`.
+#[derive(Serialize)]
+struct SolveResponse {
+    /// The photo with the detected grid outline and solution drawn on it
+    /// (base64 PNG, RGB).
+    overlay: String,
+    /// The warped top-down grid (base64 PNG).
+    warped: String,
+    /// The recognized grid in the 81-character notation.
+    recognized: String,
+    /// The final board in the same notation.
+    board: String,
+    /// The solution in the same notation, or `null`.
+    solution: Option<String>,
+    /// Per-cell confidences, flattened (0 = empty cell).
+    confidences: Vec<f32>,
+    /// How the interpretation went.
+    interpretation: String,
+    /// Timings per stage, milliseconds.
+    timing: crate::pipeline::StageTimings,
+    /// Total time on the server, milliseconds.
+    time_ms: f64,
+}
+
+/// `POST /api/solve`: multipart with an `image` file. Runs the full vision
+/// pipeline and returns every stage image plus the solution.
+async fn solve(
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<Json<SolveResponse>, ApiError> {
+    let mut multipart = multipart
+        .map_err(|rejection| ApiError::with_status(rejection.status(), rejection.body_text()))?;
+    let mut upload: Option<axum::body::Bytes> = None;
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() == Some("image") {
+            upload = Some(field.bytes().await.map_err(multipart_error)?);
+        }
+    }
+    let upload = upload.ok_or_else(|| ApiError::bad_request("the request has no `image` field"))?;
+    if upload.len() > MAX_BODY_BYTES {
+        return Err(ApiError::with_status(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the photo is larger than the 10 MB limit",
+        ));
+    }
+
+    let start = std::time::Instant::now();
+    let (overlay_png, warped_png, recognized, board, solution, confidences, interpretation, timing) =
+        tokio::task::spawn_blocking(move || {
+            // decode_upload hands back an 8-bit RGB image; the pipeline
+            // works on the float representation.
+            let rgb = crate::image_buf::decode_upload(&upload)?;
+            let image = crate::image_buf::FloatImage::from_rgb8(&rgb);
+            let output = crate::pipeline::run(&image);
+            let to_rgb = |float: &FloatImage| -> image::RgbImage {
+                let mut rgb = image::RgbImage::new(float.width(), float.height());
+                for y in 0..float.height() {
+                    for x in 0..float.width() {
+                        rgb.get_pixel_mut(x, y).0 = [
+                            float.get(x, y, 0).round().clamp(0.0, 255.0) as u8,
+                            float.get(x, y, 1).round().clamp(0.0, 255.0) as u8,
+                            float.get(x, y, 2).round().clamp(0.0, 255.0) as u8,
+                        ];
+                    }
+                }
+                rgb
+            };
+            let to_gray = |float: &FloatImage| -> image::GrayImage {
+                let mut gray = image::GrayImage::new(float.width(), float.height());
+                for y in 0..float.height() {
+                    for x in 0..float.width() {
+                        *gray.get_pixel_mut(x, y) = image::Luma([
+                            float.get(x, y, 0).round().clamp(0.0, 255.0) as u8,
+                        ]);
+                    }
+                }
+                gray
+            };
+            let overlay_png = crate::image_buf::encode_png(&to_rgb(&output.overlay_image))
+                .map_err(|err| {
+                    ApiError::internal(format!("could not encode the overlay: {err}"))
+                })?;
+            let warped_png = crate::image_buf::encode_png(&to_gray(&output.warped))
+                .map_err(|err| {
+                    ApiError::internal(format!("could not encode the warp: {err}"))
+                })?;
+            let notation = |cells: &[u8; 81]| -> String {
+                cells
+                    .iter()
+                    .map(|&value| if value == 0 { '.' } else { char::from(b'0' + value) })
+                    .collect()
+            };
+            Ok((
+                overlay_png,
+                warped_png,
+                notation(&output.recognized),
+                notation(&output.board),
+                output.solution.as_ref().map(|solved| notation(solved.cells())),
+                output.confidences.to_vec(),
+                format!("{:?}", output.interpretation),
+                output.timing.clone(),
+            ))
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("the processing task failed: {err}")))??;
+
+    Ok(Json(SolveResponse {
+        overlay: BASE64.encode(overlay_png),
+        warped: BASE64.encode(warped_png),
+        recognized,
+        board,
+        solution,
+        confidences,
+        interpretation,
+        timing,
+        time_ms: start.elapsed().as_secs_f64() * 1000.0,
+    }))
+}
+
+/// Turns a multipart reading error into a JSON error with the same status.
+fn multipart_error(err: MultipartError) -> ApiError {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return ApiError::with_status(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the upload is larger than 10 MB",
+        );
+    }
+    ApiError::with_status(err.status(), err.body_text())
+}
+
 // ---- Errors -----------------------------------------------------------------
 
 /// Body sent for every failed request.
@@ -171,6 +306,21 @@ impl ApiError {
 
     fn bad_request(message: impl Into<String>) -> Self {
         Self::with_status(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self::with_status(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+}
+
+impl From<image_buf::LoadError> for ApiError {
+    fn from(err: image_buf::LoadError) -> Self {
+        let status = match err {
+            image_buf::LoadError::UnsupportedFormat => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            image_buf::LoadError::Corrupt(_) => StatusCode::BAD_REQUEST,
+            image_buf::LoadError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        };
+        Self::with_status(status, err.to_string())
     }
 }
 

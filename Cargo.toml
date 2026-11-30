@@ -10,6 +10,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
 # Only the PNG and JPEG codecs are compiled in. Nothing from this crate is used
 # to process images; it decodes and encodes and nothing else.
+base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }

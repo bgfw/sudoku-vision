@@ -250,6 +250,30 @@ pub fn ncc(a: &[f32], b: &[f32]) -> f32 {
     (numerator / denominator).clamp(-1.0, 1.0)
 }
 
+/// Normalized cross-correlation of a float mask against a byte mask
+/// (a template). Same measure as [`ncc`], without converting the template.
+pub fn ncc_mask(a: &[f32], b: &[u8]) -> f32 {
+    assert_eq!(a.len(), b.len(), "masks must have the same size");
+    let count = a.len() as f32;
+    let mean_a = a.iter().sum::<f32>() / count;
+    let mean_b = b.iter().map(|&value| value as f32).sum::<f32>() / count;
+    let mut numerator = 0.0f32;
+    let mut denominator_a = 0.0f32;
+    let mut denominator_b = 0.0f32;
+    for (&x, &y) in a.iter().zip(b) {
+        let dx = x - mean_a;
+        let dy = y as f32 - mean_b;
+        numerator += dx * dy;
+        denominator_a += dx * dx;
+        denominator_b += dy * dy;
+    }
+    let denominator = (denominator_a * denominator_b).sqrt();
+    if denominator < 1e-6 {
+        return 0.0;
+    }
+    (numerator / denominator).clamp(-1.0, 1.0)
+}
+
 /// The recognizer: scores a cell's ink mask against every template.
 /// Returns (digit, confidence) — the best-scoring digit and its NCC.
 /// The cell mask is first normalized to the template grid: crop it to its

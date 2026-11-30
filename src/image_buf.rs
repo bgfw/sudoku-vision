@@ -80,6 +80,12 @@ fn decode_with_limits(bytes: &[u8], format: ImageFormat) -> Result<image::Dynami
     })
 }
 
+/// Downscales a stage image for display: shrinks it until its longest side
+/// is at most `max_side`, leaving images that already fit unchanged.
+pub fn downscale(image: RgbImage, max_side: u32) -> RgbImage {
+    shrink_to_fit(image, max_side)
+}
+
 /// Shrinks `image` until its longest side is at most `max_side`. An image that
 /// already fits is returned unchanged.
 fn shrink_to_fit(image: RgbImage, max_side: u32) -> RgbImage {
