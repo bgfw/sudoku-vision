@@ -17,16 +17,15 @@ type Matrix3x3 = [[f64; 3]; 3];
 
 /// Solves `H` (row-major, 9 entries, h22 = 1 fixed) from four point pairs
 /// `(source -> destination)` with Gaussian elimination and partial pivoting.
-fn homography_from_quad(source: &Quad, destination: &Quad) -> Matrix3x3 {
-    // For each pair: h00·x + h01·y + h02 − h20·x·x' − h21·y·x' − h22·x' = x'
-    // with h22 fixed to 1, two equations per pair:
-    //   x·h00 + y·h01 + h02 − x·x'·h10 − y·x'·h11 = x' + x'·h12? — see below.
-    //
-    // Writing the destination as (u, v), the standard system with h22 = 1:
-    //   x·h00 + y·h01 + 1·h02 − x·u·h10 − y·u·h11 − u·h12·0 ...
-    // Full form (8 unknowns h00..h21, h22 = 1):
-    //   x·h00 + y·h01 + h02 − u·x·h20 − u·y·h21 = u
-    //   x·h10 + y·h11 + h12 − v·x·h20 − v·y·h21 = v
+/// Returns `None` when the quad is degenerate (coincident or collinear points).
+fn try_homography_from_quad(source: &Quad, destination: &Quad) -> Option<Matrix3x3> {
+    if source.iter().any(|p| !p.0.is_finite() || !p.1.is_finite())
+        || destination
+            .iter()
+            .any(|p| !p.0.is_finite() || !p.1.is_finite())
+    {
+        return None;
+    }
     let mut a = [[0.0f64; 8]; 8];
     let mut b = [0.0f64; 8];
     for (index, (&source_x, &destination)) in source.iter().zip(destination.iter()).enumerate() {
@@ -37,9 +36,35 @@ fn homography_from_quad(source: &Quad, destination: &Quad) -> Matrix3x3 {
         a[2 * index + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y];
         b[2 * index + 1] = v;
     }
-    let h = solve_linear_system(&a, &b)
-        .expect("degenerate quad: the four source points must not coincide");
-    [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1.0]]
+    let h = solve_linear_system(&a, &b)?;
+    Some([[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1.0]])
+}
+
+/// Solves `H` (row-major, 9 entries, h22 = 1 fixed) from four point pairs
+/// `(source -> destination)` with Gaussian elimination and partial pivoting.
+fn homography_from_quad(source: &Quad, destination: &Quad) -> Matrix3x3 {
+    try_homography_from_quad(source, destination)
+        .expect("degenerate quad: the four source points must not coincide")
+}
+
+/// Returns `true` when `corners` has finite coordinates, spans positive area,
+/// and defines a well-conditioned homography in both directions.
+pub fn is_valid_quad(corners: &Quad) -> bool {
+    let square: Quad = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    let mut area = 0.0f64;
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        if !a.0.is_finite() || !a.1.is_finite() {
+            return false;
+        }
+        area += (a.0 as f64) * (b.1 as f64) - (b.0 as f64) * (a.1 as f64);
+    }
+    if area.abs() * 0.5 < 1.0 {
+        return false;
+    }
+    try_homography_from_quad(&square, corners).is_some()
+        && try_homography_from_quad(corners, &square).is_some()
 }
 
 /// Gaussian elimination with partial pivoting on an 8x8 system.

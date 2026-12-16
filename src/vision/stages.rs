@@ -85,14 +85,22 @@ pub fn lines_stage(warped: &FloatImage, rows: &[usize], columns: &[usize]) -> Fl
 
 /// The Cells stage: the warped grid with every cell that was read as a digit
 /// framed — green when the reading was confident, amber when it was not.
-pub fn cells_stage(warped: &FloatImage, recognized: &[u8; 81], confidences: &[f32; 81]) -> FloatImage {
+pub fn cells_stage(
+    warped: &FloatImage,
+    recognized: &[u8; 81],
+    confidences: &[f32; 81],
+) -> FloatImage {
     let mut image = as_rgb(warped);
     let cell = warped.width() / 9;
     for index in 0..81 {
         if recognized[index] == 0 {
             continue;
         }
-        let colour = if confidences[index] >= 0.6 { GREEN } else { AMBER };
+        let colour = if confidences[index] >= 0.6 {
+            GREEN
+        } else {
+            AMBER
+        };
         let x0 = (index % 9) as i64 * cell as i64;
         let y0 = (index / 9) as i64 * cell as i64;
         frame_rect(&mut image, x0, y0, cell as i64, cell as i64, 3, colour);
@@ -110,8 +118,8 @@ mod tests {
         fill_rect(&mut image, -3, 2, 4, 10, AMBER);
         // Only (0..1, 2..4) is inside the image.
         assert_eq!(image.get(0, 2, 0), 255.0);
-        assert_eq!(image.get(1, 3, 1), 180.0);
-        assert_eq!(image.get(2, 2, 0), 0.0);
+        assert_eq!(image.get(0, 3, 1), 180.0);
+        assert_eq!(image.get(1, 3, 0), 0.0);
         assert_eq!(image.get(0, 1, 0), 0.0);
     }
 
@@ -121,7 +129,11 @@ mod tests {
         frame_rect(&mut image, 1, 1, 4, 4, 1, GREEN);
         assert_eq!(image.get(1, 1, 1), 170.0);
         assert_eq!(image.get(4, 4, 1), 170.0);
-        assert_eq!(image.get(2, 2, 1), 0.0, "the frame interior must stay clear");
+        assert_eq!(
+            image.get(2, 2, 1),
+            0.0,
+            "the frame interior must stay clear"
+        );
     }
 
     #[test]
@@ -130,7 +142,10 @@ mod tests {
         gray.set(0, 0, 0, 90.0);
         let rgb = as_rgb(&gray);
         assert_eq!(rgb.channel_count(), 3);
-        assert_eq!((rgb.get(0, 0, 0), rgb.get(0, 0, 1), rgb.get(0, 0, 2)), (90.0, 90.0, 90.0));
+        assert_eq!(
+            (rgb.get(0, 0, 0), rgb.get(0, 0, 1), rgb.get(0, 0, 2)),
+            (90.0, 90.0, 90.0)
+        );
         assert_eq!(as_rgb(&rgb).plane(1), rgb.plane(1));
     }
 }

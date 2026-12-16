@@ -54,6 +54,18 @@ const WIKIPEDIA_SOLUTION: &str = "\
     345286179";
 
 #[tokio::test]
+async fn case_study_serves_the_original_newspaper_photo() {
+    let response = get("/case-study.jpg").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        &bytes[..],
+        include_bytes!("../real-sudoku-photos/image90.jpg")
+    );
+}
+
+#[tokio::test]
 async fn health_answers_ok() {
     let response = get("/api/health").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -228,5 +240,112 @@ async fn solve_text_rejects_a_body_that_is_not_json() {
             .unwrap()
             .contains("parse the request body as JSON"),
         "{json}"
+    );
+}
+
+#[tokio::test]
+async fn solve_endpoint_accepts_rendered_puzzle_png_and_returns_solution() {
+    use rand::SeedableRng;
+    use sudoku_vision::image_buf::encode_png;
+    use sudoku_vision::sudoku::engine::Board;
+    use sudoku_vision::vision::render::{RenderOptions, render_puzzle};
+
+    let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+    let (puzzle, expected_solution) = Board::generate_puzzle(&mut rng, 34);
+    let digits: Vec<(usize, usize, u8)> = puzzle
+        .cells()
+        .iter()
+        .enumerate()
+        .filter(|&(_, &digit)| digit != 0)
+        .map(|(index, &digit)| (index / 9, index % 9, digit))
+        .collect();
+    let rendered = render_puzzle(
+        480,
+        480,
+        &RenderOptions::new()
+            .tilt(0.04)
+            .noise_sigma(2.0)
+            .seed(42)
+            .digits(digits),
+    );
+    let png_bytes = encode_png(&rendered.image.to_rgb8()).unwrap();
+
+    let boundary = "----sudoku-vision-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"puzzle.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&png_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let request = Request::post("/api/solve")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap();
+    let response = send(request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+
+    let solution_str = json["solution"].as_str().expect("solution string");
+    let solved_board = Board::parse(solution_str).expect("valid 81-char solution");
+    assert!(solved_board.is_solved());
+    assert_eq!(solved_board.cells(), expected_solution.cells());
+    for field in ["binary", "lines", "warped", "cells_view", "overlay"] {
+        assert!(
+            !json[field].as_str().unwrap_or_default().is_empty(),
+            "missing base64 stage {field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn random_sample_endpoint_generates_a_solvable_photo_and_solution() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+    use sudoku_vision::sudoku::engine::Board;
+
+    let response = get("/api/random-sample?preset=tilted").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sample: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+
+    assert_eq!(sample["preset"], serde_json::json!("tilted"));
+    let expected_solution = Board::parse(sample["expected_solution"].as_str().unwrap()).unwrap();
+    assert!(expected_solution.is_solved());
+
+    let png_bytes = BASE64
+        .decode(sample["photo"].as_str().unwrap())
+        .expect("valid base64 PNG");
+
+    let boundary = "----sudoku-vision-random-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"random.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&png_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let solve_response = send(
+        Request::post("/api/solve")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(solve_response.status(), StatusCode::OK);
+    let solved: serde_json::Value = serde_json::from_str(&body_text(solve_response).await).unwrap();
+    assert_eq!(
+        solved["solution"].as_str().unwrap(),
+        sample["expected_solution"].as_str().unwrap()
     );
 }

@@ -72,8 +72,8 @@ pub fn draw_overlay(
         }
         let glyph = render_digit(digit, GLYPH_SIZE, 3);
         let scale = glyph_span / GLYPH_SIZE as f32;
-        for glyph_index in 0..GLYPH_SIZE * GLYPH_SIZE {
-            if glyph[glyph_index] != 1 {
+        for (glyph_index, &ink) in glyph.iter().enumerate() {
+            if ink != 1 {
                 continue;
             }
             let warped_x = column as f32 * cell + inset + (glyph_index % GLYPH_SIZE) as f32 * scale;
@@ -139,7 +139,11 @@ mod tests {
             corners[0].1.round() as u32,
         );
         assert_eq!(
-            (result.get(x, y, 0), result.get(x, y, 1), result.get(x, y, 2)),
+            (
+                result.get(x, y, 0),
+                result.get(x, y, 1),
+                result.get(x, y, 2)
+            ),
             (255.0, 180.0, 0.0)
         );
     }
@@ -154,12 +158,12 @@ mod tests {
         };
         let result = draw_overlay(&photo, &corners, 450, &overlay, &clue_board);
 
-        // The grid is 300 px for 9 cells, so cell (4, 4) spans 256..290.
-        // Count green pixels inside it and in the neighbouring cell (4, 3).
+        // The grid is 300 px (90..390) for 9 cells (~33.3 px each), so cell
+        // (4, 4) starts at 90 + 4 * 33.3 = 223, and (4, 3) at (190, 223).
         let green_in = |x0: u32, y0: u32| {
             let mut count = 0;
-            for y in y0 + 2..y0 + 32 {
-                for x in x0 + 2..x0 + 32 {
+            for y in y0 + 2..y0 + 31 {
+                for x in x0 + 2..x0 + 31 {
                     if result.get(x, y, 1) > 150.0 && result.get(x, y, 0) < 100.0 {
                         count += 1;
                     }
@@ -168,10 +172,14 @@ mod tests {
             count
         };
         assert!(
-            green_in(256, 256) > 30,
+            green_in(223, 223) > 30,
             "the solved digit must be drawn in its cell"
         );
-        assert_eq!(green_in(222, 256), 0, "nothing may spill into the next cell");
+        assert_eq!(
+            green_in(190, 223),
+            0,
+            "nothing may spill into the next cell"
+        );
 
         // (0, 0) is a clue cell: nothing is drawn for it there.
         assert_eq!(green_in(92, 92), 0, "clue cells stay untouched");
@@ -183,6 +191,14 @@ mod tests {
         let (photo, corners) = photo();
         let mut gray = FloatImage::new(photo.width(), photo.height(), 1);
         gray.plane_mut(0).copy_from_slice(photo.plane(0));
-        let _ = draw_overlay(&gray, &corners, 450, &Overlay { solved_cells: Vec::new() }, &[0; 81]);
+        let _ = draw_overlay(
+            &gray,
+            &corners,
+            450,
+            &Overlay {
+                solved_cells: Vec::new(),
+            },
+            &[0; 81],
+        );
     }
 }

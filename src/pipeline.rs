@@ -11,14 +11,14 @@ use crate::image_buf::FloatImage;
 use crate::sudoku::engine::Board;
 use crate::vision::binarize;
 use crate::vision::cells::extract_cells;
-use crate::vision::digits::{Template, build_templates, ncc_mask, normalize};
+use crate::vision::digits::{Template, build_all_templates, ncc_mask, normalize};
 use crate::vision::grid::{
     BINARIZE_TOLERANCE, BINARIZE_WINDOW, GridCandidate, GridQuad, WARPED_SIZE, detect_grid_in,
-    line_band_positions, peak_validation,
+    peak_validation, warped_line_bands,
 };
 use crate::vision::overlay::{Overlay, draw_overlay};
 use crate::vision::stages::{as_rgb, binary_stage, cells_stage, lines_stage};
-use crate::vision::warp::warp_to_square;
+use crate::vision::warp::{is_valid_quad, warp_to_square};
 
 /// Why a photo could not be processed.
 #[derive(Debug)]
@@ -101,20 +101,29 @@ pub type DigitScores = [f32; 9];
 pub fn templates() -> &'static [Template] {
     use std::sync::OnceLock;
     static TEMPLATES: OnceLock<Vec<Template>> = OnceLock::new();
-    TEMPLATES.get_or_init(|| build_templates(&[2, 3, 4, 5]))
+    TEMPLATES.get_or_init(build_all_templates)
 }
 
 /// The 81 cells as the compact notation (`.` = empty).
 pub fn notation(cells: &[u8; 81]) -> String {
     cells
         .iter()
-        .map(|&value| if value == 0 { '.' } else { char::from(b'0' + value) })
+        .map(|&value| {
+            if value == 0 {
+                '.'
+            } else {
+                char::from(b'0' + value)
+            }
+        })
         .collect()
 }
 
 /// Converts a cell's NCC scores over the template set into a probability-like
 /// score vector over digits 1..=9: softmax over the best NCC per digit.
-fn score_vector(contents: &crate::vision::cells::CellContents, templates: &[Template]) -> DigitScores {
+fn score_vector(
+    contents: &crate::vision::cells::CellContents,
+    templates: &[Template],
+) -> DigitScores {
     // The normalized cell mask is shared by every template.
     let normalized = normalize(contents);
     let mut best_per_digit = [f32::MIN; 9];
@@ -167,7 +176,7 @@ const TRIPLE_POOL: usize = 7;
 /// different failure: discarding clues only loosens a puzzle, so no repair
 /// can help and the reading is reported as ambiguous.
 fn interpret(
-    scores: &[DigitScores; 81],
+    _scores: &[DigitScores; 81],
     recognized: &[u8; 81],
     confidences: &[f32; 81],
 ) -> Interpreted {
@@ -188,9 +197,7 @@ fn interpret(
 
     // The readings, least confident first: a misread digit is the suspect,
     // and an uncertain one more so than a confident one.
-    let mut read: Vec<usize> = (0..81)
-        .filter(|&index| recognized[index] != 0)
-        .collect();
+    let mut read: Vec<usize> = (0..81).filter(|&index| recognized[index] != 0).collect();
     read.sort_by(|&a, &b| confidences[a].total_cmp(&confidences[b]));
 
     // A repair succeeds when the remaining clues form a proper sudoku.
@@ -240,7 +247,13 @@ fn interpret(
 /// Every `size`-element subset of `pool`, least confident first (by the sum
 /// of its readings' confidences).
 fn drop_sets(pool: &[usize], size: usize, confidences: &[f32; 81]) -> Vec<Vec<usize>> {
-    fn collect(pool: &[usize], size: usize, start: usize, current: &mut Vec<usize>, sets: &mut Vec<Vec<usize>>) {
+    fn collect(
+        pool: &[usize],
+        size: usize,
+        start: usize,
+        current: &mut Vec<usize>,
+        sets: &mut Vec<Vec<usize>>,
+    ) {
         if current.len() == size {
             sets.push(current.clone());
             return;
@@ -251,8 +264,10 @@ fn drop_sets(pool: &[usize], size: usize, confidences: &[f32; 81]) -> Vec<Vec<us
             current.pop();
         }
     }
+    let mut sorted_pool = pool.to_vec();
+    sorted_pool.sort_by(|&a, &b| confidences[a].total_cmp(&confidences[b]));
     let mut sets = Vec::new();
-    collect(pool, size, 0, &mut Vec::new(), &mut sets);
+    collect(&sorted_pool, size, 0, &mut Vec::new(), &mut sets);
     sets.sort_by(|a, b| {
         let confidence = |set: &[usize]| set.iter().map(|&index| confidences[index]).sum::<f32>();
         confidence(a).total_cmp(&confidence(b))
@@ -281,11 +296,7 @@ pub fn run(
 ) -> Result<PipelineOutput, RunError> {
     // Detection and recognition work on the luminance; the overlay keeps the
     // colour of the original.
-    let gray = FloatImage::from_gray(
-        binarize::to_gray(photo),
-        photo.width(),
-        photo.height(),
-    );
+    let gray = FloatImage::from_gray(binarize::to_gray(photo), photo.width(), photo.height());
 
     // Detect: binarize, then find the grid quad in the ink mask.
     let detect_start = Instant::now();
@@ -293,6 +304,9 @@ pub fn run(
     let binary = binary_stage(&mask, photo.width(), photo.height());
     let candidate = match corners_override {
         Some(corners) => {
+            if !is_valid_quad(&corners) {
+                return Err(RunError::NoGrid);
+            }
             let (score, _) = peak_validation(&gray, &corners, WARPED_SIZE);
             GridCandidate { corners, score }
         }
@@ -305,11 +319,8 @@ pub fn run(
     let warped = warp_to_square(&gray, &candidate.corners, WARPED_SIZE);
     let warp_ms = elapsed_ms(warp_start);
 
-    // The same threshold on the warped grid, for the Lines stage.
-    let warped_mask = binarize::binarize(&warped, BINARIZE_WINDOW, BINARIZE_TOLERANCE);
-    let size = WARPED_SIZE as usize;
-    let rows = line_band_positions(&warped_mask, size, true);
-    let columns = line_band_positions(&warped_mask, size, false);
+    // Detect line bands on the warped grid, for the Lines stage.
+    let (rows, columns) = warped_line_bands(&warped);
     let lines = lines_stage(&warped, &rows, &columns);
 
     // Cells: 81 crops, grid-line fragments removed.
@@ -354,7 +365,7 @@ pub fn run(
                 .iter()
                 .zip(interpreted.clue_board.iter())
                 .enumerate()
-                .filter(|(_, (&digit, &clue))| clue == 0 && digit != 0)
+                .filter(|&(_, (&digit, &clue))| clue == 0 && digit != 0)
                 .map(|(index, (&digit, _))| (index / 9, index % 9, digit))
                 .collect()
         })
@@ -401,8 +412,10 @@ mod tests {
     use super::*;
 
     /// The Wikipedia example puzzle and its published solution.
-    const PUZZLE: &str = "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79";
-    const SOLUTION: &str = "534678912672195348198342567859761423426853791713924856961537284287419635345286179";
+    const PUZZLE: &str =
+        "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79";
+    const SOLUTION: &str =
+        "534678912672195348198342567859761423426853791713924856961537284287419635345286179";
 
     fn parse(text: &str) -> [u8; 81] {
         let board = Board::parse(text).unwrap();
@@ -428,10 +441,7 @@ mod tests {
         scores
     }
 
-    fn interpret_reading(
-        recognized: &[u8; 81],
-        confidence: impl Fn(usize) -> f32,
-    ) -> Interpreted {
+    fn interpret_reading(recognized: &[u8; 81], confidence: impl Fn(usize) -> f32) -> Interpreted {
         let scores = scores_for(recognized, confidence);
         let confidences = confidence_of(recognized, &scores);
         interpret(&scores, recognized, &confidences)
@@ -452,15 +462,20 @@ mod tests {
         let mut recognized = parse(PUZZLE);
         // Cell 0 truly holds 5. Reading it as 6 collides with the 6 at (1, 0).
         recognized[0] = 6;
-        let interpreted = interpret_reading(&recognized, |index| {
-            if index == 0 { 0.4 } else { 0.9 }
-        });
+        let interpreted =
+            interpret_reading(&recognized, |index| if index == 0 { 0.4 } else { 0.9 });
         assert!(
-            matches!(interpreted.interpretation, Interpretation::Repaired { dropped: 1 }),
+            matches!(
+                interpreted.interpretation,
+                Interpretation::Repaired { dropped: 1 }
+            ),
             "{:?}",
             interpreted.interpretation
         );
-        assert_eq!(interpreted.clue_board[0], 0, "the misread must leave the clues");
+        assert_eq!(
+            interpreted.clue_board[0], 0,
+            "the misread must leave the clues"
+        );
         let solution = interpreted.solution.expect("a repaired puzzle is solved");
         assert_eq!(solution.cells()[0], 5, "the solver recovers the true digit");
         assert_eq!(solution.cells(), &parse(SOLUTION));
@@ -472,10 +487,12 @@ mod tests {
         // as the single misread, not only the least confident ones.
         let mut recognized = parse(PUZZLE);
         recognized[0] = 6;
-        let interpreted = interpret_reading(&recognized, |index| {
-            if index == 0 { 0.99 } else { 0.6 }
-        });
-        assert!(matches!(interpreted.interpretation, Interpretation::Repaired { dropped: 1 }));
+        let interpreted =
+            interpret_reading(&recognized, |index| if index == 0 { 0.99 } else { 0.6 });
+        assert!(matches!(
+            interpreted.interpretation,
+            Interpretation::Repaired { dropped: 1 }
+        ));
         assert_eq!(interpreted.solution.unwrap().cells(), &parse(SOLUTION));
     }
 
@@ -492,11 +509,17 @@ mod tests {
             _ => 0.9,
         });
         assert!(
-            matches!(interpreted.interpretation, Interpretation::Repaired { dropped: 2 }),
+            matches!(
+                interpreted.interpretation,
+                Interpretation::Repaired { dropped: 2 }
+            ),
             "{:?}",
             interpreted.interpretation
         );
-        assert_eq!((interpreted.clue_board[0], interpreted.clue_board[4]), (0, 0));
+        assert_eq!(
+            (interpreted.clue_board[0], interpreted.clue_board[4]),
+            (0, 0)
+        );
         assert_eq!(interpreted.solution.unwrap().cells(), &parse(SOLUTION));
     }
 
@@ -508,7 +531,10 @@ mod tests {
         recognized[0] = 1;
         recognized[1] = 2;
         let interpreted = interpret_reading(&recognized, |_| 0.9);
-        assert!(matches!(interpreted.interpretation, Interpretation::Ambiguous));
+        assert!(matches!(
+            interpreted.interpretation,
+            Interpretation::Ambiguous
+        ));
         assert!(interpreted.solution.is_none(), "no unique solution to show");
     }
 
@@ -519,7 +545,10 @@ mod tests {
         recognized[0] = 5;
         recognized[1] = 5;
         let interpreted = interpret_reading(&recognized, |_| 0.9);
-        assert!(matches!(interpreted.interpretation, Interpretation::Inconsistent));
+        assert!(matches!(
+            interpreted.interpretation,
+            Interpretation::Inconsistent
+        ));
         assert!(interpreted.solution.is_none());
     }
 
@@ -543,5 +572,15 @@ mod tests {
         assert_eq!(text.len(), 81);
         assert!(text.starts_with('1') && text.ends_with('9'));
         assert_eq!(text.matches('.').count(), 79);
+    }
+
+    #[test]
+    fn degenerate_corners_override_returns_error_instead_of_panicking() {
+        let image = FloatImage::new(64, 64, 3);
+        let degenerate = [(10.0, 10.0); 4];
+        assert!(matches!(
+            run(&image, Some(degenerate)),
+            Err(RunError::NoGrid)
+        ));
     }
 }

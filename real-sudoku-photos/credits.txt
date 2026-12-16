@@ -1,0 +1,1 @@
+Unmodified photos from the Sudoku Dataset by Baptiste Wicht, https://github.com/wichtounet/sudoku_dataset/tree/master/images licensed under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ 

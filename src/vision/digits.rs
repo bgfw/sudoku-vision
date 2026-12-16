@@ -212,7 +212,7 @@ pub fn render_digit(digit: u8, size: usize, thickness: usize) -> Vec<u8> {
     mask
 }
 
-/// The full template set: digits 1..9 at the given thicknesses. More
+/// The full stroke template set: digits 1..9 at the given thicknesses. More
 /// thicknesses give the matcher more variation to work with.
 pub fn build_templates(thicknesses: &[usize]) -> Vec<Template> {
     let mut templates = Vec::new();
@@ -223,6 +223,60 @@ pub fn build_templates(thicknesses: &[usize]) -> Vec<Template> {
                 mask: render_digit(digit, TEMPLATE_SIZE, thickness),
             });
         }
+    }
+    templates
+}
+
+/// Embedded `360x40` PNG sprite sheets rendered offline from installed Windows
+/// TrueType fonts (`scripts/make_font_templates.ps1`) so printed puzzles match
+/// real typefaces as well as the project's stroke glyphs.
+const FONT_SHEETS: [&[u8]; 9] = [
+    include_bytes!("../../templates/arial_regular.png"),
+    include_bytes!("../../templates/arial_bold.png"),
+    include_bytes!("../../templates/segoe_ui_regular.png"),
+    include_bytes!("../../templates/segoe_ui_bold.png"),
+    include_bytes!("../../templates/calibri_regular.png"),
+    include_bytes!("../../templates/times_regular.png"),
+    include_bytes!("../../templates/georgia_regular.png"),
+    include_bytes!("../../templates/consolas_regular.png"),
+    include_bytes!("../../templates/verdana_regular.png"),
+];
+
+/// Decodes one `360x40` template sprite sheet PNG (9 tiles of `40x40`,
+/// dark ink on light paper) into `Template` entries for digits `1..=9`.
+pub fn load_template_sheet(png_bytes: &[u8]) -> Vec<Template> {
+    let img = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
+        .expect("embedded template PNG must decode")
+        .to_luma8();
+    assert_eq!(
+        img.dimensions(),
+        (TEMPLATE_SIZE as u32 * 9, TEMPLATE_SIZE as u32),
+        "template sheet must be 360x40"
+    );
+
+    let mut templates = Vec::with_capacity(9);
+    for digit in 1..=9u8 {
+        let tile_x = (digit as u32 - 1) * TEMPLATE_SIZE as u32;
+        let mut mask = vec![0u8; TEMPLATE_SIZE * TEMPLATE_SIZE];
+        for y in 0..TEMPLATE_SIZE as u32 {
+            for x in 0..TEMPLATE_SIZE as u32 {
+                let luma = img.get_pixel(tile_x + x, y).0[0];
+                if luma < 128 {
+                    mask[y as usize * TEMPLATE_SIZE + x as usize] = 1;
+                }
+            }
+        }
+        templates.push(Template { digit, mask });
+    }
+    templates
+}
+
+/// Builds the complete template bank: stroke-drawn glyphs at thicknesses
+/// `[2, 3, 4, 5]` plus the embedded TrueType font templates.
+pub fn build_all_templates() -> Vec<Template> {
+    let mut templates = build_templates(&[2, 3, 4, 5]);
+    for sheet in FONT_SHEETS {
+        templates.extend(load_template_sheet(sheet));
     }
     templates
 }
@@ -420,5 +474,32 @@ mod tests {
         let templates = build_templates(&[3]);
         let (recognized, _) = recognize(&contents_from_mask(&small, 12), &templates);
         assert_eq!(recognized, 7);
+    }
+
+    #[test]
+    fn embedded_font_templates_load_and_recognize_printed_digits() {
+        let all = build_all_templates();
+        // 4 stroke thicknesses * 9 + 9 font sheets * 9 = 117 templates.
+        assert_eq!(all.len(), 117);
+        for sheet in FONT_SHEETS {
+            let font_tiles = load_template_sheet(sheet);
+            assert_eq!(font_tiles.len(), 9);
+            for tile in &font_tiles {
+                let ink = tile.mask.iter().filter(|&&v| v == 1).count();
+                assert!(
+                    ink > 40,
+                    "font digit {} tile has too little ink",
+                    tile.digit
+                );
+                let (recognized, confidence) =
+                    recognize(&contents_from_mask(&tile.mask, TEMPLATE_SIZE), &all);
+                assert_eq!(recognized, tile.digit, "font digit {} misread", tile.digit);
+                assert!(
+                    confidence > 0.9,
+                    "font digit {} confidence {confidence}",
+                    tile.digit
+                );
+            }
+        }
     }
 }

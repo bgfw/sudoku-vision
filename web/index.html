@@ -9,7 +9,7 @@
 <body class="min-h-screen bg-zinc-950 text-zinc-100 antialiased">
 
   <header class="border-b border-white/10 bg-zinc-950/80">
-    <div class="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+    <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-5">
       <div class="flex items-center gap-4">
         <!-- The wordmark grid: nine cells, three filled. -->
         <div class="grid grid-cols-3 gap-0.5 rounded-md bg-zinc-800 p-1">
@@ -28,14 +28,18 @@
           <p class="text-xs text-zinc-500">from photo to solved puzzle</p>
         </div>
       </div>
-      <nav class="flex gap-1" role="tablist">
-        <button id="tab-scan" role="tab" aria-selected="false"
-          class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
-          Scan <span class="ml-1 rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] uppercase tracking-wide text-zinc-500">soon</span>
-        </button>
-        <button id="tab-type" role="tab" aria-selected="true"
+      <nav class="flex flex-wrap gap-1" role="tablist">
+        <button id="tab-scan" role="tab" aria-selected="true"
           class="rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950">
+          Scan
+        </button>
+        <button id="tab-type" role="tab" aria-selected="false"
+          class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
           Type
+        </button>
+        <button id="tab-study" role="tab" aria-selected="false"
+          class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
+          Case study
         </button>
         <button id="tab-about" role="tab" aria-selected="false"
           class="rounded-lg px-4 py-2 text-sm font-medium text-zinc-400 hover:text-zinc-200">
@@ -47,38 +51,118 @@
 
   <main class="mx-auto max-w-6xl px-6 py-10">
 
-    <!-- Scan mode: the photo pipeline (arrives with milestone 2). -->
-    <section id="panel-scan" role="tabpanel" hidden>
-      <div class="rounded-2xl border border-white/10 bg-zinc-900/60 p-10 text-center">
-        <h2 class="text-xl font-semibold text-zinc-100">Photo scanning</h2>
-        <p class="mx-auto mt-3 max-w-xl text-sm leading-6 text-zinc-400">
-          Drop a photo of a sudoku puzzle and the app will find the grid, read the
-          digits, solve the puzzle and draw the solution back onto your photo.
-        </p>
-        <!-- The stage strip: the pipeline stages become navigation. -->
-        <div class="mx-auto mt-8 flex max-w-3xl items-center justify-center gap-2 text-xs font-medium">
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Photo</span>
-          <span class="text-zinc-700">&rsaquo;</span>
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Binary</span>
-          <span class="text-zinc-700">&rsaquo;</span>
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Lines</span>
-          <span class="text-zinc-700">&rsaquo;</span>
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Grid</span>
-          <span class="text-zinc-700">&rsaquo;</span>
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Cells</span>
-          <span class="text-zinc-700">&rsaquo;</span>
-          <span class="rounded-full bg-zinc-800 px-4 py-2 text-zinc-500">Solution</span>
+    <!-- Scan mode: photo upload, random sample generator, stage strip, and solution overlay. -->
+    <section id="panel-scan" role="tabpanel" class="space-y-6">
+      <div class="grid gap-4 lg:grid-cols-[1fr_auto]">
+        <label id="drop-zone" for="photo-input"
+          class="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-700 bg-zinc-900/60 px-6 py-6 text-center transition hover:border-amber-400/60 hover:bg-zinc-900">
+          <input id="photo-input" type="file" accept="image/png,image/jpeg" class="sr-only">
+          <span class="text-sm font-semibold text-zinc-100">Drop a sudoku photo here or click to browse</span>
+          <span id="drop-hint" class="mt-1 text-xs text-zinc-500">PNG or JPEG up to 10 MB &mdash; processed locally in Rust</span>
+        </label>
+
+        <div class="flex flex-col justify-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/60 p-4">
+          <span class="text-[11px] font-semibold uppercase tracking-[0.15em] text-zinc-400">Random Example</span>
+          <div class="flex items-center gap-2">
+            <select id="random-preset"
+              class="rounded-xl border border-white/10 bg-zinc-950 px-3 py-2.5 text-sm text-zinc-200 outline-none focus:border-amber-400">
+              <option value="random">Random Preset</option>
+              <option value="clean">Clean</option>
+              <option value="tilted">Tilted</option>
+              <option value="thick">Thick Border</option>
+              <option value="broken_lines">Broken Lines</option>
+              <option value="broken_outer">Broken Outer (Hough)</option>
+              <option value="noisy">Noisy</option>
+            </select>
+            <button id="random-sample-button" type="button"
+              class="rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50">
+              Generate &amp; Solve
+            </button>
+          </div>
         </div>
-        <p class="mt-8 text-sm text-zinc-500">
-          The scanning pipeline is under construction. Meanwhile, the
-          <button data-goto="type" class="font-medium text-amber-400 underline underline-offset-4">Type</button>
-          tab already solves puzzles.
+      </div>
+
+      <div id="scan-error" class="rounded-2xl border border-red-400/30 bg-red-400/10 px-5 py-4 text-sm text-red-300" hidden></div>
+
+      <div id="scan-empty" class="rounded-2xl border border-white/10 bg-zinc-900/40 p-12 text-center">
+        <p class="text-sm text-zinc-400">
+          Upload a puzzle photo or click <span class="font-semibold text-amber-400">Generate &amp; Solve</span> to inspect every vision stage from raw pixels to the perspective solution overlay.
         </p>
+      </div>
+
+      <div id="scan-workspace" class="grid gap-6 lg:grid-cols-[1.25fr_1fr]" hidden>
+        <!-- Left: stage strip + big image viewer + corner handles -->
+        <div class="space-y-4 rounded-2xl border border-white/10 bg-zinc-900/60 p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <nav id="stage-strip" class="flex flex-wrap items-center gap-1.5 text-xs font-medium" aria-label="Pipeline stages">
+              <button type="button" data-stage="photo" class="stage-chip rounded-full px-3.5 py-1.5">Photo</button>
+              <span class="text-zinc-700">&rsaquo;</span>
+              <button type="button" data-stage="binary" class="stage-chip rounded-full px-3.5 py-1.5">Binary</button>
+              <span class="text-zinc-700">&rsaquo;</span>
+              <button type="button" data-stage="lines" class="stage-chip rounded-full px-3.5 py-1.5">Lines</button>
+              <span class="text-zinc-700">&rsaquo;</span>
+              <button type="button" data-stage="warped" class="stage-chip rounded-full px-3.5 py-1.5">Grid</button>
+              <span class="text-zinc-700">&rsaquo;</span>
+              <button type="button" data-stage="cells_view" class="stage-chip rounded-full px-3.5 py-1.5">Cells</button>
+              <span class="text-zinc-700">&rsaquo;</span>
+              <button type="button" data-stage="overlay" class="stage-chip rounded-full px-3.5 py-1.5">Solution</button>
+            </nav>
+
+            <div class="flex items-center gap-2">
+              <button id="toggle-corners-button" type="button"
+                class="rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/5">
+                Adjust Corners
+              </button>
+              <button id="rerun-corners-button" type="button" hidden
+                class="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-300">
+                Re-run Warp
+              </button>
+            </div>
+          </div>
+
+          <div class="flex min-h-[420px] items-center justify-center overflow-hidden rounded-xl border border-white/5 bg-zinc-950 p-3">
+            <div id="stage-frame" class="relative inline-block max-w-full">
+              <img id="stage-image" alt="Pipeline stage preview" class="block max-h-[540px] w-auto select-none rounded-lg object-contain">
+              <div id="corner-layer" class="absolute inset-0" hidden></div>
+            </div>
+          </div>
+
+          <p id="stage-caption" class="text-xs text-zinc-400"></p>
+        </div>
+
+        <!-- Right: badges, editable recognized clues, solved board, timings -->
+        <div class="space-y-5 rounded-2xl border border-white/10 bg-zinc-900/60 p-6">
+          <div>
+            <h2 class="text-sm font-semibold uppercase tracking-[0.15em] text-zinc-400">Interpretation</h2>
+            <div id="scan-badges" class="mt-3 flex flex-wrap gap-2"></div>
+            <p id="scan-message" class="mt-2 text-xs text-zinc-400"></p>
+          </div>
+
+          <div class="space-y-4">
+            <div>
+              <div class="flex items-center justify-between">
+                <h3 class="text-xs font-semibold uppercase tracking-[0.15em] text-zinc-400">Detected Clues (Editable)</h3>
+                <button id="resolve-clues-button" type="button"
+                  class="rounded-lg border border-white/10 px-3 py-1 text-xs font-medium text-amber-300 hover:bg-white/5">
+                  Re-solve Edits
+                </button>
+              </div>
+              <div id="scan-clue-grid" class="mx-auto mt-3 grid w-fit grid-cols-9"></div>
+            </div>
+
+            <div>
+              <h3 class="text-xs font-semibold uppercase tracking-[0.15em] text-zinc-400">Solved Grid</h3>
+              <div id="scan-solution-grid" class="mx-auto mt-3 grid w-fit grid-cols-9"></div>
+            </div>
+          </div>
+
+          <p id="scan-timings" class="border-t border-white/10 pt-3 text-xs text-zinc-500"></p>
+        </div>
       </div>
     </section>
 
     <!-- Type mode: type or paste a puzzle, solve it with the engine. -->
-    <section id="panel-type" role="tabpanel">
+    <section id="panel-type" role="tabpanel" hidden>
       <div class="grid gap-8 lg:grid-cols-2">
 
         <div class="rounded-2xl border border-white/10 bg-zinc-900/60 p-8">
@@ -87,10 +171,14 @@
             Type the clues. Empty cells stay blank; digits 1&ndash;9 only.
           </p>
           <div id="input-grid" class="mx-auto mt-6 grid w-fit grid-cols-9"></div>
-          <div class="mt-8 flex justify-center gap-3">
+          <div class="mt-8 flex flex-wrap justify-center gap-3">
             <button id="solve-button" type="button"
               class="rounded-xl bg-amber-400 px-8 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-300">
               Solve
+            </button>
+            <button id="random-type-button" type="button"
+              class="rounded-xl border border-amber-400/30 px-6 py-3 text-sm font-medium text-amber-300 hover:bg-amber-400/10">
+              Random
             </button>
             <button id="example-button" type="button"
               class="rounded-xl border border-white/10 px-6 py-3 text-sm font-medium text-zinc-300 hover:bg-white/5">
@@ -146,6 +234,33 @@
       </div>
     </section>
 
+    <section id="panel-study" role="tabpanel" aria-labelledby="tab-study" hidden>
+      <h2 class="text-2xl font-bold">Solving a newspaper Sudoku</h2>
+      <p class="mt-2 text-sm text-zinc-400">Follow one phone photo through the Rust pipeline and see where a human check makes a difference.</p>
+      <div id="study-steps" class="my-5 flex flex-wrap gap-2" aria-label="Case study steps"></div>
+      <div class="grid gap-6 rounded-2xl border border-white/10 bg-zinc-900/60 p-4 lg:grid-cols-[3fr_2fr]">
+        <div class="flex min-w-0 items-center justify-center rounded-xl bg-zinc-950 p-2">
+          <img id="study-image" class="max-h-[450px] max-w-full rounded-lg" alt="">
+          <div id="study-grid" class="grid w-full max-w-sm grid-cols-9" hidden></div>
+        </div>
+        <div class="flex flex-col gap-4 py-3" aria-live="polite">
+          <p id="study-count" class="text-xs font-bold uppercase tracking-widest text-amber-300"></p>
+          <h3 id="study-title" class="text-xl font-semibold"></h3>
+          <p id="study-text" class="leading-relaxed text-zinc-300"></p>
+          <p id="study-note" class="rounded-xl bg-zinc-800 p-4 text-sm leading-relaxed"></p>
+          <code id="study-source" class="text-xs text-zinc-400"></code>
+          <div class="mt-auto flex justify-between gap-2">
+            <button id="study-prev" class="rounded-xl bg-zinc-800 px-4 py-2 text-sm disabled:opacity-40">Back</button>
+            <button id="study-next" class="rounded-xl bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950"></button>
+          </div>
+        </div>
+      </div>
+      <p class="mt-4 text-xs leading-relaxed text-zinc-400">Baptiste Wicht, Sudoku Dataset ·
+        <a class="underline" href="https://github.com/wichtounet/sudoku_dataset/blob/master/images/image90.jpg">Original photo 90</a> ·
+        <a class="underline" href="https://github.com/wichtounet/sudoku_dataset/blob/master/images/image90.dat">Published clues</a> ·
+        <a class="underline" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
+      </p>
+    </section>
   </main>
 
   <script src="/app.js"></script>

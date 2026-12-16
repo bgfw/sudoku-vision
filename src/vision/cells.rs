@@ -223,27 +223,25 @@ fn cell_contents(crop: &InkMask, cell_size: usize) -> Option<CellContents> {
             {
                 touches_border = true;
             }
-            for (nx, ny) in [
-                (x.wrapping_sub(1), y),
-                (x + 1, y),
-                (x, y.wrapping_sub(1)),
-                (x, y + 1),
-            ] {
-                if nx >= cell_size || ny >= cell_size {
-                    continue;
-                }
-                let neighbour = ny * cell_size + nx;
-                if crop[neighbour] == 1 && labels[neighbour] == 0 {
-                    labels[neighbour] = next_label;
-                    queue.push(neighbour);
+            // 8-connected neighbours: 1px diagonal strokes in small printed digits
+            // (e.g. 2, 3, 5, 7) must stay joined to their loops and bars.
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = x as isize + dx;
+                    let ny = y as isize + dy;
+                    if nx < 0 || ny < 0 || nx >= cell_size as isize || ny >= cell_size as isize {
+                        continue;
+                    }
+                    let neighbour = ny as usize * cell_size + nx as usize;
+                    if crop[neighbour] == 1 && labels[neighbour] == 0 {
+                        labels[neighbour] = next_label;
+                        queue.push(neighbour);
+                    }
                 }
             }
-        }
-        #[allow(clippy::needless_range_loop)]
-        for &index in &pixels {
-            let px = index % cell_size;
-            let py = index / cell_size;
-            eprintln!("component {next_label} pixel ({px},{py}) border={touches_border}");
         }
         if !touches_border {
             kept.push((next_label, pixels));
